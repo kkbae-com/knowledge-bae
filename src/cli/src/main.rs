@@ -10,6 +10,7 @@ mod obsidian;
 mod project;
 mod project_notes;
 mod repos;
+mod scan;
 mod secrets;
 mod skill;
 mod store;
@@ -90,8 +91,8 @@ enum SecretAction {
         /// Keychain account, also the user name for basic auth
         #[arg(long)]
         account: String,
-        /// Keychain service name
-        #[arg(long)]
+        /// The name the key is saved under in the Keychain (its "service" there)
+        #[arg(long = "key-name", alias = "service", value_name = "KEY_NAME")]
         service: String,
         #[arg(long, value_enum, default_value_t = Auth::Basic)]
         auth: Auth,
@@ -101,6 +102,12 @@ enum SecretAction {
         scopes: String,
         #[arg(long, default_value = "")]
         expires: String,
+    },
+    /// Find keys in shell profiles and .envrc files, without showing their values
+    Scan {
+        /// Another folder to check for .envrc files; repeat for several
+        #[arg(long = "dir")]
+        dirs: Vec<PathBuf>,
     },
     /// List registered secrets (never their values)
     List,
@@ -824,13 +831,32 @@ fn secret_command(action: SecretAction) -> Result<()> {
             println!("Registered secret '{}'", s.name);
             println!("{SETUP_TIP}");
         }
+        SecretAction::Scan { mut dirs } => {
+            if let Some(missing) = dirs.iter().find(|d| !d.is_dir()) {
+                bail!("{} is not a directory", missing.display());
+            }
+            for project in store.list_projects()? {
+                dirs.extend(project.dirs.iter().map(|d| PathBuf::from(&d.path)));
+            }
+            let home = dirs::home_dir().context("could not find your home directory")?;
+            let files = scan::files(&home, &dirs);
+            let mut results = Vec::new();
+            for file in &files {
+                match std::fs::read(file) {
+                    Ok(bytes) => results.push((file.clone(), scan::scan_text(&String::from_utf8_lossy(&bytes)))),
+                    Err(e) => eprintln!("could not read {}: {e}", file.display()),
+                }
+            }
+            println!("Checked {} file(s).", results.len());
+            print!("{}", scan::report(&results, &store.list_secrets()?));
+        }
         SecretAction::List => {
             let all = store.list_secrets()?;
             if all.is_empty() {
-                println!("No secrets registered. Add one with: knowledge-bae secret add <name> --host <host> --account <account> --service <service>");
+                println!("No secrets registered. Add one with: knowledge-bae secret add <name> --host <host> --account <account> --key-name <key-name>");
             }
             for s in all {
-                println!("{}  {} auth, {}  (keychain: {} / {})", s.name, s.auth.as_str(), s.hosts.join(", "), s.service, s.account);
+                println!("{}  {} auth, {}  (key name: {}, account: {})", s.name, s.auth.as_str(), s.hosts.join(", "), s.service, s.account);
                 for (label, value) in [("description", &s.description), ("scopes", &s.scopes), ("expires", &s.expires)] {
                     if !value.is_empty() {
                         println!("    {label}: {value}");
@@ -952,4 +978,18 @@ fn obsidian_command(action: ObsidianAction) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_name_is_the_flag_and_service_still_works() {
+        for flag in ["--key-name", "--service"] {
+            let cli = Cli::try_parse_from(["kb", "secret", "add", "n", "--host", "h", "--account", "a", flag, "k"]).unwrap();
+            let Command::Secret { action: SecretAction::Add { service, .. } } = cli.command else { panic!("not add") };
+            assert_eq!(service, "k");
+        }
+    }
 }

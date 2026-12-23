@@ -74,6 +74,8 @@ mod tests {
             "secret setup",
             "Never run `knowledge-bae secret netrc`",
             "Never expand that variable",
+            "secret scan",
+            "--key-name",
             "curl -u",
             "script file",
         ] {
