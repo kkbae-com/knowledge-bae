@@ -23,7 +23,7 @@ use clap::{Args, Parser, Subcommand};
 
 use embedder::LocalEmbedder;
 use ingest::{Embedder, Report};
-use keychain::{Keychain, SecurityCli};
+use keychain::SecurityCli;
 use secrets::{Auth, Secret};
 use store::{Store, Vault};
 
@@ -842,7 +842,7 @@ fn secret_command(action: SecretAction) -> Result<()> {
             if !std::io::stdin().is_terminal() {
                 bail!("secret set reads from your terminal; run it yourself, not through an agent");
             }
-            let all = names.iter().map(|n| secrets::require(&store, n)).collect::<Result<Vec<_>>>()?;
+            let all = secrets::require_for_set(&store, &names)?;
             let mut failed = false;
             for s in all {
                 let result = rpassword::prompt_password(format!("New value for {}: ", s.name))
@@ -892,15 +892,7 @@ fn secret_command(action: SecretAction) -> Result<()> {
             }
         }
         SecretAction::Remove { name, delete_value } => {
-            let s = secrets::require(&store, &name)?;
-            if delete_value {
-                SecurityCli.delete(&s.service, &s.account)?;
-            }
-            store.remove_secret(&name)?;
-            println!(
-                "Removed secret '{name}'. Its Keychain item was {}.",
-                if delete_value { "deleted" } else { "left in place" }
-            );
+            println!("{}", secrets::remove(&store, &SecurityCli, &name, delete_value)?);
             println!("{SETUP_TIP}");
         }
     }

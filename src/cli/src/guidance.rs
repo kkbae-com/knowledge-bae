@@ -22,7 +22,7 @@ For tools that read an environment variable: `knowledge-bae secret run NAME --en
 2. Never add `curl -v`, `--trace` or `set -x` to these commands; they print the header.
 3. Never use `curl -u` or `--user`, or write a token into a `-H` argument.
 4. Never run `knowledge-bae secret set`. Ask the user to run it in their own terminal.
-5. Never use `secret run` with a command that prints its environment.
+5. Never use `secret run` with a command that prints its environment. Never expand that variable into a command's arguments (`sh -c 'curl -H "... $VAR"'` exposes it); the program must read it from its environment.
 6. For more than one call (loops, pagination, several requests), write a script file containing the piped commands and run it. The file holds secret names, never values.
 "#;
 
@@ -91,7 +91,7 @@ mod tests {
             ..secret("jira")
         };
         let b = block(&[s]);
-        for needle in [START, END, "## Secrets", "jira", "Issue tracker", "x.example.com", "Never run", "script file", "--netrc-file <(knowledge-bae secret netrc NAME)"] {
+        for needle in [START, END, "## Secrets", "jira", "Issue tracker", "x.example.com", "Never run", "script file", "--netrc-file <(knowledge-bae secret netrc NAME)", "Never expand that variable"] {
             assert!(b.contains(needle), "{needle}");
         }
         assert!(!b.contains("private-account") && !b.contains("private-service"));

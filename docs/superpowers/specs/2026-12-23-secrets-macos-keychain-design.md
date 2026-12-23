@@ -64,7 +64,7 @@ knowledge-bae secret header jira | curl -H @- https://example.atlassian.net/...
 2. No `curl -v`, `--trace` or `set -x` on these commands, because they print the header.
 3. Never use `curl -u` or `--user`, or a token written into a `-H` argument.
 4. Never run `secret set`. Ask the user to run it in their own terminal.
-5. Never `run` a command that prints its environment.
+5. Never `run` a command that prints its environment, and never expand the variable into a command's arguments.
 6. **For anything more than one call** (loops, pagination, several requests), write a script file that contains the piped commands, then run it. The file holds secret names, never values.
 
 This is an instruction to the agent, not enforcement. The CLI cannot tell reliably whether its output is going to a tool or to a transcript.

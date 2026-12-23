@@ -60,6 +60,39 @@ pub fn validate(s: &Secret) -> Result<()> {
     Ok(())
 }
 
+/// Forgets a reference and, with `delete_value`, its Keychain item. Returns what to tell the user.
+pub fn remove(store: &Store, kc: &dyn Keychain, name: &str, delete_value: bool) -> Result<String> {
+    let s = require(store, name)?;
+    if delete_value && !kc.delete(&s.service, &s.account)? {
+        bail!(
+            "no Keychain item for service '{}' and account '{}', so nothing was removed; check them, or remove without --delete-value",
+            s.service,
+            s.account
+        );
+    }
+    store.remove_secret(name)?;
+    let fate = if delete_value { "was deleted" } else { "was left in place" };
+    Ok(format!("Removed secret '{name}'. Its Keychain item {fate}."))
+}
+
+/// Like [`require`] for each name, but never repeats an unknown one: it may be a value that was
+/// typed on the command line by mistake.
+pub fn require_for_set(store: &Store, names: &[String]) -> Result<Vec<Secret>> {
+    let all = store.list_secrets()?;
+    names
+        .iter()
+        .map(|name| {
+            all.iter().find(|s| &s.name == name).cloned().with_context(|| {
+                let known: Vec<_> = all.iter().map(|s| s.name.as_str()).collect();
+                format!(
+                    "a name given to secret set is not registered (registered: {}). Type values at the prompt, never on the command line",
+                    known.join(", ")
+                )
+            })
+        })
+        .collect()
+}
+
 const MAX_VALUE: usize = 1024;
 
 pub fn validate_value(value: &str) -> Result<()> {
@@ -295,5 +328,31 @@ pub(crate) mod tests {
         for bad in ["", "1A", "A-B", "A=B"] {
             assert!(run(&kc, &s, bad, &sh("true")).is_err(), "{bad:?}");
         }
+    }
+
+    fn registered() -> Store {
+        let store = Store::open_in_memory().unwrap();
+        store.add_secret(&secret("jira")).unwrap();
+        store
+    }
+
+    #[test]
+    fn delete_value_with_no_item_keeps_the_reference_and_says_so() {
+        let store = registered();
+        let kc = FakeKeychain::default();
+        let err = remove(&store, &kc, "jira", true).unwrap_err().to_string();
+        assert!(err.contains("svc-jira") && err.contains("nothing was removed"), "{err}");
+        assert!(require(&store, "jira").is_ok());
+
+        assert!(remove(&store, &holding("tok"), "jira", true).unwrap().contains("was deleted"));
+        assert!(require(&store, "jira").is_err());
+    }
+
+    #[test]
+    fn set_never_repeats_an_unknown_name() {
+        let names = ["jira".to_string(), "PastedToken123".to_string()];
+        let err = require_for_set(&registered(), &names).unwrap_err().to_string();
+        assert!(!err.contains("PastedToken123"), "{err}");
+        assert!(err.contains("at the prompt") && err.contains("jira"), "{err}");
     }
 }
