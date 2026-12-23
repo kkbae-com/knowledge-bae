@@ -8,6 +8,7 @@ mod obsidian;
 mod project;
 mod project_notes;
 mod repos;
+mod secrets;
 mod skill;
 mod store;
 mod week;
@@ -20,6 +21,7 @@ use clap::{Args, Parser, Subcommand};
 
 use embedder::LocalEmbedder;
 use ingest::{Embedder, Report};
+use secrets::{Auth, Secret};
 use store::{Store, Vault};
 
 /// The built-in developer vault layout, offered during onboarding.
@@ -67,6 +69,40 @@ enum Command {
         #[command(subcommand)]
         action: ProjectAction,
     },
+    /// Keep track of where secrets live and use them without exposing them
+    Secret {
+        #[command(subcommand)]
+        action: SecretAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum SecretAction {
+    /// Register where a secret lives (the value is not asked for or stored here)
+    Add {
+        name: String,
+        /// Host the secret is for, without https:// or a path; repeat for several
+        #[arg(long = "host", required = true)]
+        hosts: Vec<String>,
+        /// Keychain account, also the user name for basic auth
+        #[arg(long)]
+        account: String,
+        /// Keychain service name
+        #[arg(long)]
+        service: String,
+        #[arg(long, value_enum, default_value_t = Auth::Basic)]
+        auth: Auth,
+        #[arg(long, default_value = "")]
+        description: String,
+        #[arg(long, default_value = "")]
+        scopes: String,
+        #[arg(long, default_value = "")]
+        expires: String,
+    },
+    /// List registered secrets (never their values)
+    List,
+    /// Forget a secret
+    Remove { name: String },
 }
 
 #[derive(Subcommand)]
@@ -303,6 +339,7 @@ fn main() -> Result<()> {
         Command::Obsidian { action } => obsidian_command(action),
         Command::Skill { action } => skill_command(action),
         Command::Project { action } => project_command(action),
+        Command::Secret { action } => secret_command(action),
     }
 }
 
@@ -739,6 +776,43 @@ fn project_command(action: ProjectAction) -> Result<()> {
             }
             None => println!("Weeks start on {}", store.week_start()?),
         },
+    }
+    Ok(())
+}
+
+const SETUP_TIP: &str = "Run 'knowledge-bae secret setup' to refresh the agent guidance.";
+
+fn secret_command(action: SecretAction) -> Result<()> {
+    let store = open_store()?;
+    match action {
+        SecretAction::Add { name, hosts, account, service, auth, description, scopes, expires } => {
+            let s = Secret { name, hosts, account, service, auth, description, scopes, expires };
+            secrets::validate(&s)?;
+            store.add_secret(&s)?;
+            println!("Registered secret '{}'", s.name);
+            println!("{SETUP_TIP}");
+        }
+        SecretAction::List => {
+            let all = store.list_secrets()?;
+            if all.is_empty() {
+                println!("No secrets registered. Add one with: knowledge-bae secret add <name> --host <host> --account <account> --service <service>");
+            }
+            for s in all {
+                println!("{}  {} auth, {}  (keychain: {} / {})", s.name, s.auth.as_str(), s.hosts.join(", "), s.service, s.account);
+                for (label, value) in [("description", &s.description), ("scopes", &s.scopes), ("expires", &s.expires)] {
+                    if !value.is_empty() {
+                        println!("    {label}: {value}");
+                    }
+                }
+            }
+        }
+        SecretAction::Remove { name } => {
+            if !store.remove_secret(&name)? {
+                secrets::require(&store, &name)?;
+            }
+            println!("Removed secret '{name}'. Its Keychain item was left in place.");
+            println!("{SETUP_TIP}");
+        }
     }
     Ok(())
 }
