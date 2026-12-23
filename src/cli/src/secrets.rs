@@ -52,7 +52,7 @@ pub fn validate(s: &Secret) -> Result<()> {
             bail!("'{host}' is not a host name; give it without https://, port or path (like api.example.com)");
         }
     }
-    for (what, value) in [("account", &s.account), ("service", &s.service)] {
+    for (what, value) in [("account", &s.account), ("key name", &s.service)] {
         if value.is_empty() || value.chars().any(|c| c == '"' || c == '\\' || c.is_control()) {
             bail!("the {what} must not be empty or contain quotes, backslashes or control characters");
         }
@@ -65,7 +65,7 @@ pub fn remove(store: &Store, kc: &dyn Keychain, name: &str, delete_value: bool) 
     let s = require(store, name)?;
     if delete_value && !kc.delete(&s.service, &s.account)? {
         bail!(
-            "no Keychain item for service '{}' and account '{}', so nothing was removed; check them, or remove without --delete-value",
+            "no Keychain item for key name '{}' and account '{}', so nothing was removed; check them, or remove without --delete-value",
             s.service,
             s.account
         );

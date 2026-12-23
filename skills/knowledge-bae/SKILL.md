@@ -133,8 +133,9 @@ For tools that read an environment variable: `knowledge-bae secret run NAME --en
 
 ### Onboarding a secret
 
-1. Ask for a short name, the host or hosts it is used with, the account (the user name or email for basic auth), the Keychain service name, and whether the API takes basic auth or a bearer token. Never ask for the value.
-2. Register it: `knowledge-bae secret add <name> --host <host> --account <account> --service <service> [--auth bearer] [--description "..."]`. An item already in the Keychain works as it is.
+0. Run `knowledge-bae secret scan` (add `--dir <folder>` for folders that are not registered projects) to find keys the user already has. It prints commands and replacement lines, never values. Show the user the results; do not open those files yourself, and do not edit them. Ask for the host and any `<account>` placeholder.
+1. Ask for a short name, the host or hosts it is used with, the account (the user name or email for basic auth), the key name (the name the key is saved under in the Keychain, which Apple calls its "service"), and whether the API takes basic auth or a bearer token. Never ask for the value.
+2. Register it: `knowledge-bae secret add <name> --host <host> --account <account> --key-name <key-name> [--auth bearer] [--description "..."]`. An item already in the Keychain works as it is.
 3. To store or rotate the value, ask the user to run `knowledge-bae secret set <name>` in their own terminal.
 4. Run `knowledge-bae secret setup` (or `--dir <project folder>`) so CLAUDE.md / AGENTS.md lists the secret and these rules. Run it again after `secret add` or `secret remove`.
 

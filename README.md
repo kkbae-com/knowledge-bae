@@ -171,12 +171,24 @@ knowledge-bae project import                   # restore them after losing the i
 
 Commands such as `curl -u me@example.com:$TOKEN` put the token in the process arguments, where other processes and security logging can read it. knowledge-bae records where each secret lives and hands it to the tool that needs it without doing that. macOS only for now.
 
+### Find the keys you already have
+
+```bash
+knowledge-bae secret scan                  # shell profiles, and .envrc in your project folders
+knowledge-bae secret scan --dir ~/work/app
+```
+
+For keys already read from the Keychain it prints the `secret add` command. For plaintext ones it prints the commands and the line to put in the file. It never prints a value and never edits your files. It finds plaintext keys by variable name (`TOKEN`, `KEY`, `SECRET`, `PASSWORD`), so oddly named ones are missed, and it does not read `.env` files or shell history.
+
 ### Set one up
+
+A key's **key name** is the name it is saved under in the Keychain (Apple calls it the "service").
+
 
 ```bash
 # 1. Register where it lives (no value is asked for)
 knowledge-bae secret add jira --host example.atlassian.net \
-  --account me@example.com --service my-jira-token
+  --account me@example.com --key-name my-jira-token
 
 # 2. Store or rotate the value, in your own terminal (hidden prompt)
 knowledge-bae secret set jira
@@ -185,7 +197,7 @@ knowledge-bae secret set jira
 knowledge-bae secret setup
 ```
 
-Already have the token in the Keychain? Register it with its existing service and account names and skip step 2. For an API that takes a bearer token, add `--auth bearer`.
+Already have the token in the Keychain? Register it with its existing key name and account and skip step 2. For an API that takes a bearer token, add `--auth bearer`.
 
 ### Use it
 
@@ -201,7 +213,8 @@ knowledge-bae secret run jira --env API_TOKEN -- ./my-script.sh   # my-script.sh
 
 | Command | What it does |
 |---|---|
-| `secret add <name> --host H --account A --service S [--auth basic\|bearer]` | Registers a secret. Repeat `--host` for several. `--description`, `--scopes` and `--expires` are optional notes. |
+| `secret add <name> --host H --account A --key-name K [--auth basic\|bearer]` | Registers a secret. Repeat `--host` for several. `--description`, `--scopes` and `--expires` are optional notes. |
+| `secret scan [--dir D]` | Finds keys in shell profiles and `.envrc` files. |
 | `secret list` | Shows what is registered, never values. |
 | `secret set <name>...` | Stores or rotates values: deletes the old item, adds the new one and reads it back to check. |
 | `secret netrc <name>` | Prints netrc lines, for `curl --netrc-file <( ... )`. |
