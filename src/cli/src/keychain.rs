@@ -115,3 +115,24 @@ mod fake {
 
 #[cfg(test)]
 pub use fake::FakeKeychain;
+
+#[cfg(all(test, target_os = "macos"))]
+mod real_keychain {
+    use super::*;
+
+    #[test]
+    #[ignore = "writes a dummy item to the login Keychain"]
+    fn add_find_delete_round_trip() {
+        let (service, account) = ("knowledge-bae test item", "kb test");
+        let kc = SecurityCli;
+        kc.delete(service, account).unwrap();
+        assert_eq!(kc.find(service, account).unwrap(), None);
+        for value in ["dummy", &"d".repeat(1024), "a$b`c;d|e&f(g)*h?i~j#k{l}"] {
+            kc.delete(service, account).unwrap();
+            kc.add(service, account, value).unwrap();
+            assert_eq!(kc.find(service, account).unwrap().as_deref(), Some(value));
+        }
+        assert!(kc.delete(service, account).unwrap());
+        assert!(!kc.delete(service, account).unwrap());
+    }
+}
