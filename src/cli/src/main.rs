@@ -4,6 +4,7 @@ mod embedder;
 mod git;
 mod hooks;
 mod ingest;
+mod keychain;
 mod obsidian;
 mod project;
 mod project_notes;
@@ -21,6 +22,7 @@ use clap::{Args, Parser, Subcommand};
 
 use embedder::LocalEmbedder;
 use ingest::{Embedder, Report};
+use keychain::{Keychain, SecurityCli};
 use secrets::{Auth, Secret};
 use store::{Store, Vault};
 
@@ -101,8 +103,18 @@ enum SecretAction {
     },
     /// List registered secrets (never their values)
     List,
+    /// Store or rotate values in the Keychain; run this yourself, in your own terminal
+    Set {
+        #[arg(required = true)]
+        names: Vec<String>,
+    },
     /// Forget a secret
-    Remove { name: String },
+    Remove {
+        name: String,
+        /// Also delete the value from the Keychain
+        #[arg(long)]
+        delete_value: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -806,11 +818,38 @@ fn secret_command(action: SecretAction) -> Result<()> {
                 }
             }
         }
-        SecretAction::Remove { name } => {
-            if !store.remove_secret(&name)? {
-                secrets::require(&store, &name)?;
+        SecretAction::Set { names } => {
+            if !std::io::stdin().is_terminal() {
+                bail!("secret set reads from your terminal; run it yourself, not through an agent");
             }
-            println!("Removed secret '{name}'. Its Keychain item was left in place.");
+            let all = names.iter().map(|n| secrets::require(&store, n)).collect::<Result<Vec<_>>>()?;
+            let mut failed = false;
+            for s in all {
+                let result = rpassword::prompt_password(format!("New value for {}: ", s.name))
+                    .map_err(anyhow::Error::from)
+                    .and_then(|value| secrets::rotate(&SecurityCli, &s, &value));
+                match result {
+                    Ok(()) => println!("{}: stored", s.name),
+                    Err(e) => {
+                        println!("{}: {e:#}", s.name);
+                        failed = true;
+                    }
+                }
+            }
+            if failed {
+                std::process::exit(1);
+            }
+        }
+        SecretAction::Remove { name, delete_value } => {
+            let s = secrets::require(&store, &name)?;
+            if delete_value {
+                SecurityCli.delete(&s.service, &s.account)?;
+            }
+            store.remove_secret(&name)?;
+            println!(
+                "Removed secret '{name}'. Its Keychain item was {}.",
+                if delete_value { "deleted" } else { "left in place" }
+            );
             println!("{SETUP_TIP}");
         }
     }

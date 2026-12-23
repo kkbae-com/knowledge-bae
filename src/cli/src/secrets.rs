@@ -1,7 +1,8 @@
 //! Secret references: where a secret lives, never its value.
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 
+use crate::keychain::Keychain;
 use crate::store::Store;
 
 /// How the value is sent to the server.
@@ -53,6 +54,29 @@ pub fn validate(s: &Secret) -> Result<()> {
         }
     }
     Ok(())
+}
+
+const MAX_VALUE: usize = 1024;
+
+pub fn validate_value(value: &str) -> Result<()> {
+    let ok = |c: char| c.is_ascii_graphic() && !matches!(c, '"' | '\'' | '\\');
+    if value.is_empty() || value.len() > MAX_VALUE || !value.chars().all(ok) {
+        bail!("the value must be 1 to {MAX_VALUE} printable ASCII characters with no spaces, quotes or backslashes");
+    }
+    Ok(())
+}
+
+/// Replaces the stored value: delete, then add, then read back. (`add-generic-password -U` has
+/// been seen to leave the old value in place.) Nothing is deleted unless the new value is usable.
+pub fn rotate(kc: &dyn Keychain, s: &Secret, value: &str) -> Result<()> {
+    validate_value(value)?;
+    kc.delete(&s.service, &s.account)?;
+    let stored = kc.add(&s.service, &s.account, value).and_then(|()| kc.find(&s.service, &s.account));
+    let gone = format!("the old value was removed; run `knowledge-bae secret set {}` again", s.name);
+    match stored.with_context(|| gone.clone())? {
+        Some(v) if v == value => Ok(()),
+        _ => bail!("what the Keychain holds does not match what you entered; {gone}"),
+    }
 }
 
 pub fn require(store: &Store, name: &str) -> Result<Secret> {
@@ -107,5 +131,51 @@ pub(crate) mod tests {
         assert_eq!(require(&store, "jira").unwrap(), secret("jira"));
         let err = require(&store, "nope").unwrap_err().to_string();
         assert!(err.contains("nope") && err.contains("jira"), "{err}");
+    }
+
+    use crate::keychain::{FakeKeychain, Keychain};
+
+    fn holding(value: &str) -> FakeKeychain {
+        let kc = FakeKeychain::default();
+        kc.add("svc-jira", "me", value).unwrap();
+        kc
+    }
+
+    fn stored(kc: &FakeKeychain) -> Option<String> {
+        kc.find("svc-jira", "me").unwrap()
+    }
+
+    #[test]
+    fn rotate_replaces_the_value() {
+        let kc = holding("old");
+        rotate(&kc, &secret("jira"), "new").unwrap();
+        assert_eq!(stored(&kc).as_deref(), Some("new"));
+    }
+
+    #[test]
+    fn bad_value_leaves_the_old_item_alone() {
+        let long = "x".repeat(1025);
+        let kc = holding("old");
+        for bad in ["", "a b", "a\"b", "a'b", "a\\b", "a\n", "é", long.as_str()] {
+            assert!(rotate(&kc, &secret("jira"), bad).is_err(), "{bad:?}");
+            assert_eq!(stored(&kc).as_deref(), Some("old"));
+        }
+        assert!(validate_value(&"x".repeat(1024)).is_ok());
+    }
+
+    #[test]
+    fn failed_add_says_the_old_value_is_gone() {
+        let kc = FakeKeychain { fail_add: true, ..holding("old") };
+        let err = format!("{:#}", rotate(&kc, &secret("jira"), "newvalue").unwrap_err());
+        assert!(err.contains("old value was removed") && err.contains("secret set jira"), "{err}");
+        assert!(!err.contains("newvalue"), "{err}");
+    }
+
+    #[test]
+    fn mismatch_is_an_error_that_shows_no_value() {
+        let kc = FakeKeychain { corrupt_add: true, ..FakeKeychain::default() };
+        let err = format!("{:#}", rotate(&kc, &secret("jira"), "newvalue").unwrap_err());
+        assert!(err.contains("does not match"), "{err}");
+        assert!(!err.contains("newvalue") && !err.contains("stale"), "{err}");
     }
 }
