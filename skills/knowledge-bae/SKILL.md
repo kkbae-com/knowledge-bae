@@ -1,6 +1,6 @@
 ---
 name: knowledge-bae
-description: Search and set up the user's Obsidian vault with the `knowledge-bae` command line tool (local semantic search over their notes). Use this whenever the user asks to find, recall or look up something in their notes, vault, knowledge base, past stories, bugs or investigations ("what did we decide about X", "did I write anything on Y", "find my notes on Z"), even if they never mention knowledge-bae. Also use it to onboard or set up a vault, install the git hooks, create or reorganize a vault, re-index after notes change, or check why search results are stale or missing. Also use it to track the user's projects and produce their weekly summaries: timesheet entries, "what did I work on last week", "fill in my timesheet", registering a project, or setting how summaries are written.
+description: Search and set up the user's Obsidian vault with the `knowledge-bae` command line tool (local semantic search over their notes). Use this whenever the user asks to find, recall or look up something in their notes, vault, knowledge base, past stories, bugs or investigations ("what did we decide about X", "did I write anything on Y", "find my notes on Z"), even if they never mention knowledge-bae. Also use it to onboard or set up a vault, install the git hooks, create or reorganize a vault, re-index after notes change, or check why search results are stale or missing. Also use it to track the user's projects and produce their weekly summaries: timesheet entries, "what did I work on last week", "fill in my timesheet", registering a project, or setting how summaries are written. Also use it whenever a command needs an API token, password or other secret (for example an authenticated curl call), or to store, rotate or set up secrets.
 ---
 
 # knowledge-bae
@@ -110,6 +110,33 @@ knowledge-bae can remember the user's projects and gather each week's work on th
 3. **Show the drafts and wait for the user's approval.** Revise until they are happy. Do not write anything to the vault before that.
 4. Once approved, add the entries to that vault's note for the week: `Weekly Summaries/<first day of the week, YYYY-MM-DD>.md`, titled `# Week of <first day> to <last day>`, with a `## <project name>` section per project linked to that vault. If the note exists, add or replace only the project sections you were asked to; never overwrite other content.
 5. Run `knowledge-bae ingest --vault <name> --all` so the note is searchable.
+
+## Secrets
+
+knowledge-bae records where each secret is kept (macOS Keychain) and feeds it to a tool without showing it. It never stores the value. Run `knowledge-bae secret list` to see what is registered before writing any command that needs a token.
+
+```sh
+curl --netrc-file <(knowledge-bae secret netrc NAME) https://HOST/...
+knowledge-bae secret header NAME | curl -H @- https://HOST/...
+```
+
+For tools that read an environment variable: `knowledge-bae secret run NAME --env VAR -- <command>`.
+
+**Hard rules for secrets**
+
+1. Never run `knowledge-bae secret netrc` or `secret header` on its own. Use it only as `<( ... )` or piped straight into the tool that consumes it. Never redirect it to a file, capture it in a variable or `$( ... )`, or pipe it to `cat`, `tee` or `head`.
+2. Never add `curl -v`, `--trace` or `set -x` to these commands; they print the header.
+3. Never use `curl -u` or `--user`, or write a token into a `-H` argument.
+4. Never run `knowledge-bae secret set`. Ask the user to run it in their own terminal.
+5. Never use `secret run` with a command that prints its environment. Never expand that variable into a command's arguments (`sh -c 'curl -H "... $VAR"'` exposes it); the program must read it from its environment.
+6. For more than one call (loops, pagination, several requests), write a script file containing the piped commands and run it. The file holds secret names, never values.
+
+### Onboarding a secret
+
+1. Ask for a short name, the host or hosts it is used with, the account (the user name or email for basic auth), the Keychain service name, and whether the API takes basic auth or a bearer token. Never ask for the value.
+2. Register it: `knowledge-bae secret add <name> --host <host> --account <account> --service <service> [--auth bearer] [--description "..."]`. An item already in the Keychain works as it is.
+3. To store or rotate the value, ask the user to run `knowledge-bae secret set <name>` in their own terminal.
+4. Run `knowledge-bae secret setup` (or `--dir <project folder>`) so CLAUDE.md / AGENTS.md lists the secret and these rules. Run it again after `secret add` or `secret remove`.
 
 ## When something is wrong
 

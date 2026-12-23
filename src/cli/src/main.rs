@@ -2,12 +2,15 @@ mod chunkers;
 mod doctor;
 mod embedder;
 mod git;
+mod guidance;
 mod hooks;
 mod ingest;
+mod keychain;
 mod obsidian;
 mod project;
 mod project_notes;
 mod repos;
+mod secrets;
 mod skill;
 mod store;
 mod week;
@@ -20,6 +23,8 @@ use clap::{Args, Parser, Subcommand};
 
 use embedder::LocalEmbedder;
 use ingest::{Embedder, Report};
+use keychain::SecurityCli;
+use secrets::{Auth, Secret};
 use store::{Store, Vault};
 
 /// The built-in developer vault layout, offered during onboarding.
@@ -66,6 +71,69 @@ enum Command {
     Project {
         #[command(subcommand)]
         action: ProjectAction,
+    },
+    /// Keep track of where secrets live and use them without exposing them
+    Secret {
+        #[command(subcommand)]
+        action: SecretAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum SecretAction {
+    /// Register where a secret lives (the value is not asked for or stored here)
+    Add {
+        name: String,
+        /// Host the secret is for, without https:// or a path; repeat for several
+        #[arg(long = "host", required = true)]
+        hosts: Vec<String>,
+        /// Keychain account, also the user name for basic auth
+        #[arg(long)]
+        account: String,
+        /// Keychain service name
+        #[arg(long)]
+        service: String,
+        #[arg(long, value_enum, default_value_t = Auth::Basic)]
+        auth: Auth,
+        #[arg(long, default_value = "")]
+        description: String,
+        #[arg(long, default_value = "")]
+        scopes: String,
+        #[arg(long, default_value = "")]
+        expires: String,
+    },
+    /// List registered secrets (never their values)
+    List,
+    /// Store or rotate values in the Keychain; run this yourself, in your own terminal
+    Set {
+        #[arg(required = true)]
+        names: Vec<String>,
+    },
+    /// Print netrc lines, only for `curl --netrc-file <(knowledge-bae secret netrc NAME)`
+    Netrc { name: String },
+    /// Print the Authorization header, only for piping into `curl -H @-`
+    Header { name: String },
+    /// Run a command with the secret in an environment variable
+    Run {
+        name: String,
+        /// Environment variable the command reads
+        #[arg(long = "env")]
+        var: String,
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
+    /// Write how to use the secrets into CLAUDE.md / AGENTS.md (safe to re-run)
+    Setup {
+        /// Project folder to write to (default: ~/.claude/CLAUDE.md)
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
+    /// Forget a secret
+    Remove {
+        name: String,
+        /// Also delete the value from the Keychain
+        #[arg(long)]
+        delete_value: bool,
     },
 }
 
@@ -303,6 +371,7 @@ fn main() -> Result<()> {
         Command::Obsidian { action } => obsidian_command(action),
         Command::Skill { action } => skill_command(action),
         Command::Project { action } => project_command(action),
+        Command::Secret { action } => secret_command(action),
     }
 }
 
@@ -739,6 +808,93 @@ fn project_command(action: ProjectAction) -> Result<()> {
             }
             None => println!("Weeks start on {}", store.week_start()?),
         },
+    }
+    Ok(())
+}
+
+const SETUP_TIP: &str = "Run 'knowledge-bae secret setup' to refresh the agent guidance.";
+
+fn secret_command(action: SecretAction) -> Result<()> {
+    let store = open_store()?;
+    match action {
+        SecretAction::Add { name, hosts, account, service, auth, description, scopes, expires } => {
+            let s = Secret { name, hosts, account, service, auth, description, scopes, expires };
+            secrets::validate(&s)?;
+            store.add_secret(&s)?;
+            println!("Registered secret '{}'", s.name);
+            println!("{SETUP_TIP}");
+        }
+        SecretAction::List => {
+            let all = store.list_secrets()?;
+            if all.is_empty() {
+                println!("No secrets registered. Add one with: knowledge-bae secret add <name> --host <host> --account <account> --service <service>");
+            }
+            for s in all {
+                println!("{}  {} auth, {}  (keychain: {} / {})", s.name, s.auth.as_str(), s.hosts.join(", "), s.service, s.account);
+                for (label, value) in [("description", &s.description), ("scopes", &s.scopes), ("expires", &s.expires)] {
+                    if !value.is_empty() {
+                        println!("    {label}: {value}");
+                    }
+                }
+            }
+        }
+        SecretAction::Set { names } => {
+            if !std::io::stdin().is_terminal() {
+                bail!("secret set reads from your terminal; run it yourself, not through an agent");
+            }
+            let all = secrets::require_for_set(&store, &names)?;
+            let mut failed = false;
+            for s in all {
+                let result = rpassword::prompt_password(format!("New value for {}: ", s.name))
+                    .map_err(anyhow::Error::from)
+                    .and_then(|value| secrets::rotate(&SecurityCli, &s, &value));
+                match result {
+                    Ok(()) => println!("{}: stored", s.name),
+                    Err(e) => {
+                        println!("{}: {e:#}", s.name);
+                        failed = true;
+                    }
+                }
+            }
+            if failed {
+                std::process::exit(1);
+            }
+        }
+        SecretAction::Netrc { name } => {
+            print!("{}", secrets::netrc(&SecurityCli, &secrets::require(&store, &name)?)?);
+        }
+        SecretAction::Header { name } => {
+            print!("{}", secrets::header(&SecurityCli, &secrets::require(&store, &name)?)?);
+        }
+        SecretAction::Run { name, var, command } => {
+            let code = secrets::run(&SecurityCli, &secrets::require(&store, &name)?, &var, &command)?;
+            std::process::exit(code);
+        }
+        SecretAction::Setup { dir } => {
+            let block = guidance::block(&store.list_secrets()?);
+            // Work out every file before writing any, so a bad one leaves all untouched.
+            let mut writes = Vec::new();
+            for path in guidance::targets(dir.as_deref())? {
+                let existing = match std::fs::read_to_string(&path) {
+                    Ok(text) => text,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+                    Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+                };
+                let new = guidance::upsert(&existing, &block).with_context(|| path.display().to_string())?;
+                writes.push((path, new));
+            }
+            for (path, text) in writes {
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
+                println!("Updated {}", path.display());
+            }
+        }
+        SecretAction::Remove { name, delete_value } => {
+            println!("{}", secrets::remove(&store, &SecurityCli, &name, delete_value)?);
+            println!("{SETUP_TIP}");
+        }
     }
     Ok(())
 }

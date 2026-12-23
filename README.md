@@ -2,6 +2,8 @@
 
 Local semantic search for an [Obsidian](https://obsidian.md) vault, for AI agents such as Claude Code, driven by a skill that runs the command line tool.
 
+It also [tracks your projects](#projects-and-weekly-summaries) for weekly timesheet summaries, and [keeps agents from exposing your API tokens](#secrets).
+
 A personal tool: one binary, no server, no cloud account, nothing leaves your machine.
 
 > **Status:** early. Indexing, search and the git hooks work from the command line. The Claude Code skill is a first draft; progress is tracked in [issue #2](https://github.com/kkbae-com/knowledge-bae/issues/2).
@@ -20,6 +22,7 @@ One Rust binary: the CLI an agent (or you) runs, and the ingest that git hooks r
 - **Embeddings:** a small quantized model (bge-small) run in-process. It loads on first use and takes about 175 MB of RAM; a session that never searches stays around 10 MB. No API keys.
 - **Staying current:** the Obsidian Git plugin auto-commits the vault; git hooks re-index only the changed markdown files.
 - **No chat completion:** the agent does the reasoning. knowledge-bae only stores and retrieves.
+- **Secrets:** the index records where each one is kept, never its value. Values stay in the macOS Keychain.
 
 ## Onboarding
 
@@ -40,6 +43,7 @@ The skill walks an agent through setup (see [Use it with an agent](#get-started)
 - **git**, with the vault as a git repository (`git init` in the vault folder if it isn't one yet).
 - **The [Obsidian Git](https://github.com/Vinzent03/obsidian-git) community plugin** (Settings > Community plugins > Browse > "Git"), enabled and set to commit automatically. knowledge-bae re-indexes on each commit, so uncommitted edits aren't searchable until the plugin commits them. After you install the plugin, `knowledge-bae obsidian setup` can enable it and turn on automatic commits for you.
 - **Rust 1.88+** to build and install knowledge-bae from this repo.
+- **macOS**, only for [secrets](#secrets). Windows support is [issue #14](https://github.com/kkbae-com/knowledge-bae/issues/14).
 
 The index is kept current by git hooks in the vault, installed with `knowledge-bae hooks install` (see [Commands](#commands)).
 
@@ -163,12 +167,64 @@ knowledge-bae project import                   # restore them after losing the i
 - The CLI only gathers facts. With the skill installed, ask your agent for last week's timesheet: it drafts the entries, shows you, and writes `Weekly Summaries/<week start>.md` in the vault only after you approve.
 - The index is the only source of truth for project records. `project export` writes a generated note per project to `<vault>/Projects/`, and `project import` restores records from those notes; neither runs automatically.
 
+## Secrets
+
+Commands such as `curl -u me@example.com:$TOKEN` put the token in the process arguments, where other processes and security logging can read it. knowledge-bae records where each secret lives and hands it to the tool that needs it without doing that. macOS only for now.
+
+### Set one up
+
+```bash
+# 1. Register where it lives (no value is asked for)
+knowledge-bae secret add jira --host example.atlassian.net \
+  --account me@example.com --service my-jira-token
+
+# 2. Store or rotate the value, in your own terminal (hidden prompt)
+knowledge-bae secret set jira
+
+# 3. Tell your agents how to use it
+knowledge-bae secret setup
+```
+
+Already have the token in the Keychain? Register it with its existing service and account names and skip step 2. For an API that takes a bearer token, add `--auth bearer`.
+
+### Use it
+
+```bash
+curl --netrc-file <(knowledge-bae secret netrc jira) https://example.atlassian.net/rest/api/3/myself
+knowledge-bae secret header jira | curl -H @- https://example.atlassian.net/rest/api/3/myself
+knowledge-bae secret run jira --env API_TOKEN -- ./my-script.sh   # my-script.sh reads $API_TOKEN
+```
+
+`<( ... )` needs bash or zsh, not `sh`. Use `header` for bearer tokens. Don't add `curl -v` or `--trace`, which print the header.
+
+### Commands
+
+| Command | What it does |
+|---|---|
+| `secret add <name> --host H --account A --service S [--auth basic\|bearer]` | Registers a secret. Repeat `--host` for several. `--description`, `--scopes` and `--expires` are optional notes. |
+| `secret list` | Shows what is registered, never values. |
+| `secret set <name>...` | Stores or rotates values: deletes the old item, adds the new one and reads it back to check. |
+| `secret netrc <name>` | Prints netrc lines, for `curl --netrc-file <( ... )`. |
+| `secret header <name>` | Prints the `Authorization` header, for piping into `curl -H @-`. |
+| `secret run <name> --env VAR -- <command>` | Runs a command with the value in an environment variable. |
+| `secret setup [--dir D]` | Writes the secret names and safe-usage rules into `~/.claude/CLAUDE.md`, or a folder's `CLAUDE.md` / `AGENTS.md`. Safe to re-run. |
+| `secret remove <name> [--delete-value]` | Forgets the registration; with `--delete-value`, deletes the Keychain item too. |
+
+### Worth knowing
+
+- **The rules are guidance, not enforcement.** `setup` tells an agent never to run `netrc` or `header` on their own, but nothing stops one that ignores it.
+- **Any program running as you** can read these items through macOS's `security` tool.
+- **`setup --dir` lists every registered secret's name and hosts**, so check the file before committing it.
+- **Values** stored with `set` are up to 1,024 printable ASCII characters, without spaces, quotes or backslashes. `netrc` sends an empty password for a value starting with `#`; use `header`.
+- **The registry is not exported** to your vault. If you delete the index, register your secrets again; the Keychain items are unaffected.
+
 ## Development
 
 ```bash
 cd src/cli
 cargo test
 cargo test embedder -- --ignored --nocapture   # downloads the model; prints memory use
+cargo test real_keychain -- --ignored          # macOS; writes and removes a dummy Keychain item
 ```
 
 ## License

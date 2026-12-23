@@ -12,6 +12,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::chunkers::ParsedNote;
+use crate::secrets::{Auth, Secret};
 
 const MIGRATIONS: &[&str] = &[r#"
     CREATE TABLE preferences (
@@ -70,6 +71,17 @@ const MIGRATIONS: &[&str] = &[r#"
     );
 "#, r#"
     ALTER TABLE project_dirs ADD COLUMN excludes TEXT NOT NULL DEFAULT '[]';
+"#, r#"
+    CREATE TABLE secrets (
+        name        TEXT PRIMARY KEY,
+        hosts       TEXT NOT NULL DEFAULT '[]',
+        account     TEXT NOT NULL DEFAULT '',
+        service     TEXT NOT NULL DEFAULT '',
+        auth        TEXT NOT NULL DEFAULT '',
+        description TEXT NOT NULL DEFAULT '',
+        scopes      TEXT NOT NULL DEFAULT '',
+        expires     TEXT NOT NULL DEFAULT ''
+    );
 "#];
 
 const DEFAULT_WEEK_START: &str = "sunday";
@@ -280,6 +292,46 @@ impl Store {
     /// Removes the project and, by cascade, its directories.
     pub fn remove_project(&mut self, id: i64) -> Result<bool> {
         Ok(self.conn.execute("DELETE FROM projects WHERE id = ?1", [id])? > 0)
+    }
+
+    // Secrets (references only, never values)
+
+    pub fn add_secret(&self, s: &Secret) -> Result<()> {
+        self.conn
+            .execute(
+                "INSERT INTO secrets (name, hosts, account, service, auth, description, scopes, expires)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![s.name, json(&s.hosts), s.account, s.service, s.auth.as_str(), s.description, s.scopes, s.expires],
+            )
+            .with_context(|| format!("adding secret '{}' (the name must be unique)", s.name))?;
+        Ok(())
+    }
+
+    pub fn list_secrets(&self) -> Result<Vec<Secret>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT name, hosts, account, service, auth, description, scopes, expires FROM secrets ORDER BY name",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                let hosts: String = r.get(1)?;
+                let auth: String = r.get(4)?;
+                Ok(Secret {
+                    name: r.get(0)?,
+                    hosts: serde_json::from_str(&hosts).unwrap_or_default(),
+                    account: r.get(2)?,
+                    service: r.get(3)?,
+                    auth: if auth == "bearer" { Auth::Bearer } else { Auth::Basic },
+                    description: r.get(5)?,
+                    scopes: r.get(6)?,
+                    expires: r.get(7)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
+    pub fn remove_secret(&self, name: &str) -> Result<bool> {
+        Ok(self.conn.execute("DELETE FROM secrets WHERE name = ?1", [name])? > 0)
     }
 
     fn with_dirs(&self, mut p: Project) -> Result<Project> {
@@ -884,5 +936,16 @@ mod tests {
         assert_eq!(store.week_start().unwrap(), "sunday");
         store.set_week_start("monday").unwrap();
         assert_eq!(store.week_start().unwrap(), "monday");
+    }
+
+    #[test]
+    fn secrets_round_trip_and_names_are_unique() {
+        let store = Store::open_in_memory().unwrap();
+        let s = crate::secrets::tests::secret("jira");
+        store.add_secret(&s).unwrap();
+        assert_eq!(store.list_secrets().unwrap(), vec![s.clone()]);
+        assert!(store.add_secret(&s).is_err());
+        assert!(store.remove_secret("jira").unwrap());
+        assert!(!store.remove_secret("jira").unwrap());
     }
 }
