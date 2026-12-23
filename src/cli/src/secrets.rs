@@ -1,6 +1,10 @@
 //! Secret references: where a secret lives, never its value.
 
+use std::process::Command;
+
 use anyhow::{bail, Context, Result};
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
 
 use crate::keychain::Keychain;
 use crate::store::Store;
@@ -77,6 +81,59 @@ pub fn rotate(kc: &dyn Keychain, s: &Secret, value: &str) -> Result<()> {
         Some(v) if v == value => Ok(()),
         _ => bail!("what the Keychain holds does not match what you entered; {gone}"),
     }
+}
+
+/// The stored value, for handing to a tool. It may have been put in the Keychain by hand, so it is
+/// checked again for characters that would break a line.
+fn value(kc: &dyn Keychain, s: &Secret) -> Result<String> {
+    let value = kc.find(&s.service, &s.account)?.filter(|v| !v.is_empty()).with_context(|| {
+        format!("no Keychain value for '{0}'; run `knowledge-bae secret set {0}` in your own terminal", s.name)
+    })?;
+    if value.chars().any(char::is_control) {
+        bail!("the Keychain value for '{}' contains control characters", s.name);
+    }
+    Ok(value)
+}
+
+/// One netrc line per host, for `curl --netrc-file`.
+pub fn netrc(kc: &dyn Keychain, s: &Secret) -> Result<String> {
+    let instead = format!("use `knowledge-bae secret header {}` instead", s.name);
+    if s.auth == Auth::Bearer {
+        bail!("netrc cannot send a bearer token; {instead}");
+    }
+    if s.account.contains(char::is_whitespace) {
+        bail!("netrc cannot hold an account with spaces; {instead}");
+    }
+    let value = value(kc, s)?;
+    if value.contains(|c: char| c.is_whitespace() || c == '"') {
+        bail!("netrc cannot hold this value; {instead}");
+    }
+    Ok(s.hosts.iter().map(|host| format!("machine {host} login {} password {value}\n", s.account)).collect())
+}
+
+/// An `Authorization` header line, for `curl -H @-`.
+pub fn header(kc: &dyn Keychain, s: &Secret) -> Result<String> {
+    let value = value(kc, s)?;
+    Ok(match s.auth {
+        Auth::Basic => format!("Authorization: Basic {}\n", STANDARD.encode(format!("{}:{value}", s.account))),
+        Auth::Bearer => format!("Authorization: Bearer {value}\n"),
+    })
+}
+
+/// Runs `command` with the value in `var`, set for that process only. Returns its exit code.
+pub fn run(kc: &dyn Keychain, s: &Secret, var: &str, command: &[String]) -> Result<i32> {
+    let valid = var.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && var.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !valid {
+        bail!("'{var}' is not a valid environment variable name");
+    }
+    let (program, args) = command.split_first().context("no command to run")?;
+    let status = Command::new(program)
+        .args(args)
+        .env(var, value(kc, s)?)
+        .status()
+        .with_context(|| format!("running {program}"))?;
+    Ok(status.code().unwrap_or(1))
 }
 
 pub fn require(store: &Store, name: &str) -> Result<Secret> {
@@ -177,5 +234,66 @@ pub(crate) mod tests {
         let err = format!("{:#}", rotate(&kc, &secret("jira"), "newvalue").unwrap_err());
         assert!(err.contains("does not match"), "{err}");
         assert!(!err.contains("newvalue") && !err.contains("stale"), "{err}");
+    }
+
+    fn two_hosts() -> Secret {
+        Secret { hosts: vec!["a.example.com".into(), "b.example.com".into()], ..secret("jira") }
+    }
+
+    #[test]
+    fn netrc_has_one_line_per_host() {
+        assert_eq!(
+            netrc(&holding("tok"), &two_hosts()).unwrap(),
+            "machine a.example.com login me password tok\nmachine b.example.com login me password tok\n"
+        );
+    }
+
+    #[test]
+    fn header_forms() {
+        let kc = holding("tok");
+        assert_eq!(header(&kc, &secret("jira")).unwrap(), "Authorization: Basic bWU6dG9r\n");
+        let bearer = Secret { auth: Auth::Bearer, ..secret("jira") };
+        assert_eq!(header(&kc, &bearer).unwrap(), "Authorization: Bearer tok\n");
+    }
+
+    #[test]
+    fn netrc_refuses_bearer_and_names_header() {
+        let bearer = Secret { auth: Auth::Bearer, ..secret("jira") };
+        let err = netrc(&holding("tok"), &bearer).unwrap_err().to_string();
+        assert!(err.contains("secret header"), "{err}");
+    }
+
+    #[test]
+    fn netrc_refuses_an_account_with_spaces() {
+        let s = Secret { account: "my user".into(), ..secret("jira") };
+        let kc = FakeKeychain::default();
+        kc.add("svc-jira", "my user", "tok").unwrap();
+        let err = netrc(&kc, &s).unwrap_err().to_string();
+        assert!(err.contains("secret header"), "{err}");
+    }
+
+    #[test]
+    fn missing_item_is_an_error_naming_secret_set() {
+        let kc = FakeKeychain::default();
+        for result in [netrc(&kc, &secret("jira")), header(&kc, &secret("jira"))] {
+            let err = result.unwrap_err().to_string();
+            assert!(err.contains("secret set jira"), "{err}");
+        }
+    }
+
+    fn sh(script: &str) -> Vec<String> {
+        vec!["sh".into(), "-c".into(), script.into()]
+    }
+
+    #[test]
+    fn run_sets_the_variable_for_the_child_only() {
+        let kc = holding("tok");
+        let s = secret("jira");
+        assert_eq!(run(&kc, &s, "KB_T", &sh("test \"$KB_T\" = tok")).unwrap(), 0);
+        assert!(std::env::var("KB_T").is_err());
+        assert_eq!(run(&kc, &s, "KB_T", &sh("exit 3")).unwrap(), 3);
+        for bad in ["", "1A", "A-B", "A=B"] {
+            assert!(run(&kc, &s, bad, &sh("true")).is_err(), "{bad:?}");
+        }
     }
 }

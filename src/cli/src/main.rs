@@ -108,6 +108,19 @@ enum SecretAction {
         #[arg(required = true)]
         names: Vec<String>,
     },
+    /// Print netrc lines, only for `curl --netrc-file <(knowledge-bae secret netrc NAME)`
+    Netrc { name: String },
+    /// Print the Authorization header, only for piping into `curl -H @-`
+    Header { name: String },
+    /// Run a command with the secret in an environment variable
+    Run {
+        name: String,
+        /// Environment variable the command reads
+        #[arg(long = "env")]
+        var: String,
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
     /// Forget a secret
     Remove {
         name: String,
@@ -839,6 +852,16 @@ fn secret_command(action: SecretAction) -> Result<()> {
             if failed {
                 std::process::exit(1);
             }
+        }
+        SecretAction::Netrc { name } => {
+            print!("{}", secrets::netrc(&SecurityCli, &secrets::require(&store, &name)?)?);
+        }
+        SecretAction::Header { name } => {
+            print!("{}", secrets::header(&SecurityCli, &secrets::require(&store, &name)?)?);
+        }
+        SecretAction::Run { name, var, command } => {
+            let code = secrets::run(&SecurityCli, &secrets::require(&store, &name)?, &var, &command)?;
+            std::process::exit(code);
         }
         SecretAction::Remove { name, delete_value } => {
             let s = secrets::require(&store, &name)?;
