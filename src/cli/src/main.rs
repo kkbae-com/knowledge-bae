@@ -2,6 +2,7 @@ mod chunkers;
 mod doctor;
 mod embedder;
 mod git;
+mod guidance;
 mod hooks;
 mod ingest;
 mod keychain;
@@ -120,6 +121,12 @@ enum SecretAction {
         var: String,
         #[arg(last = true, required = true)]
         command: Vec<String>,
+    },
+    /// Write how to use the secrets into CLAUDE.md / AGENTS.md (safe to re-run)
+    Setup {
+        /// Project folder to write to (default: ~/.claude/CLAUDE.md)
+        #[arg(long)]
+        dir: Option<PathBuf>,
     },
     /// Forget a secret
     Remove {
@@ -862,6 +869,27 @@ fn secret_command(action: SecretAction) -> Result<()> {
         SecretAction::Run { name, var, command } => {
             let code = secrets::run(&SecurityCli, &secrets::require(&store, &name)?, &var, &command)?;
             std::process::exit(code);
+        }
+        SecretAction::Setup { dir } => {
+            let block = guidance::block(&store.list_secrets()?);
+            // Work out every file before writing any, so a bad one leaves all untouched.
+            let mut writes = Vec::new();
+            for path in guidance::targets(dir.as_deref())? {
+                let existing = match std::fs::read_to_string(&path) {
+                    Ok(text) => text,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+                    Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+                };
+                let new = guidance::upsert(&existing, &block).with_context(|| path.display().to_string())?;
+                writes.push((path, new));
+            }
+            for (path, text) in writes {
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
+                println!("Updated {}", path.display());
+            }
         }
         SecretAction::Remove { name, delete_value } => {
             let s = secrets::require(&store, &name)?;

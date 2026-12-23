@@ -64,6 +64,23 @@ mod tests {
     }
 
     #[test]
+    fn skill_covers_secrets_and_the_hard_rules() {
+        for needle in [
+            "secret add",
+            "secret set",
+            "secret netrc",
+            "secret header",
+            "secret run",
+            "secret setup",
+            "Never run `knowledge-bae secret netrc`",
+            "curl -u",
+            "script file",
+        ] {
+            assert!(SKILL.contains(needle), "the skill should mention `{needle}`");
+        }
+    }
+
+    #[test]
     fn installs_then_refreshes() {
         let dir = tempfile::tempdir().unwrap();
         let (file, replaced) = install(dir.path()).unwrap();

@@ -139,6 +139,22 @@ It can't install the plugin itself; do that in Obsidian (Settings > Community pl
 
 Copies the bundled Claude Code skill into `~/.claude/skills/knowledge-bae/` (or `--dir` for another skills folder). The skill is compiled into the binary, so it always matches the commands in the build you installed.
 
+### `secret`
+
+Records where secrets live (macOS Keychain; Windows is [issue #14](https://github.com/kkbae-com/knowledge-bae/issues/14)) and feeds them to tools without putting them in process arguments. Only references are stored; the values stay in the Keychain.
+
+| Command | What it does |
+|---|---|
+| `secret add <name> --host H --account A --service S [--auth basic\|bearer]` | Registers a secret. An existing Keychain item works as it is. |
+| `secret list` / `secret remove <name> [--delete-value]` | Shows or forgets references. |
+| `secret set <name>...` | Stores or rotates values with a hidden prompt. Run it in your own terminal. |
+| `secret netrc <name>` | For `curl --netrc-file <(knowledge-bae secret netrc NAME)`. |
+| `secret header <name>` | For `knowledge-bae secret header NAME \| curl -H @-`. |
+| `secret run <name> --env VAR -- <command>` | Runs a command with the value in an environment variable. |
+| `secret setup [--dir D]` | Writes the secret names and safe-usage rules into `~/.claude/CLAUDE.md`, or a folder's `CLAUDE.md` / `AGENTS.md`. |
+
+The rules tell an agent never to run `netrc` or `header` on its own. That is guidance, not enforcement. The registry is in the index and is not exported, so after losing the index you register secrets again.
+
 ## Projects and weekly summaries
 
 Track your projects and get a short timesheet entry for each one every week.
